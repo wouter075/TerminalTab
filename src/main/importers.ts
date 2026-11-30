@@ -11,6 +11,8 @@ export interface FoundHost {
   /** Configured key file (absolute), if any. */
   identityFile?: string;
   note?: string;
+  /** Alias of the jump host (ProxyJump), when it is another host in the same config. */
+  jump?: string;
 }
 
 export interface ConfigReader {
@@ -154,16 +156,17 @@ export function parseSshConfig(configFile: string, home: string, localUser: stri
       identityFile = expandHome(expandTokens(idf, tokens), home);
       identityFile = path.isAbsolute(identityFile) ? path.normalize(identityFile) : path.join(home, identityFile);
     }
-    const jump = opts.get('proxyjump') ?? (opts.has('proxycommand') ? 'ProxyCommand' : undefined);
-    result.push({
-      source: 'ssh-config',
-      name: alias,
-      host,
-      port,
-      username: user,
-      identityFile,
-      note: jump && jump.toLowerCase() !== 'none' ? `Uses a jump host (${jump}), which TerminalTab doesn't support yet` : undefined,
-    });
+    let jump: string | undefined;
+    let note: string | undefined;
+    const proxyJump = opts.get('proxyjump');
+    const proxyCommand = opts.get('proxycommand');
+    if (proxyJump && proxyJump.toLowerCase() !== 'none') {
+      if (aliases.includes(proxyJump) && proxyJump !== alias) jump = proxyJump;
+      else note = `Uses jump host ${proxyJump}: add it as a server, then pick it under "Jump host" when editing this one`;
+    } else if (proxyCommand && proxyCommand.toLowerCase() !== 'none') {
+      note = "Uses a ProxyCommand, which TerminalTab doesn't support";
+    }
+    result.push({ source: 'ssh-config', name: alias, host, port, username: user, identityFile, note, jump });
   }
   return result;
 }

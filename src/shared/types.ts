@@ -14,6 +14,8 @@ export interface Connection extends VaultItem {
   password?: string;
   group?: string;
   color?: string;
+  /** Saved connection to go through first (SSH ProxyJump). It may have a jump host of its own. */
+  jumpId?: string;
 }
 
 export interface KeyEntry extends VaultItem {
@@ -207,8 +209,10 @@ export interface ImportCandidate {
   keyExisting?: string;
   /** A server with the same host, port and user is already saved. */
   exists: boolean;
-  /** e.g. ProxyJump, which TerminalTab does not support yet. */
+  /** Something that could not be imported, e.g. a ProxyCommand. */
   note?: string;
+  /** Candidate id of the jump host (ProxyJump), if it is another host in the same config. */
+  jump?: string;
 }
 
 export interface UpdateInfo {

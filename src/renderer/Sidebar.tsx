@@ -56,6 +56,8 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(
     return () => clearInterval(t);
   }, []);
 
+  const viaName = (c: ConnectionInfo) => connections.find((x) => x.id === c.jumpId)?.name;
+
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const filtered = connections.filter(
@@ -160,7 +162,7 @@ export const Sidebar = forwardRef<HTMLInputElement, Props>(function Sidebar(
                 className="conn"
                 role="button"
                 tabIndex={0}
-                title={`${c.username}@${c.host}:${c.port}\nClick to open a new tab`}
+                title={`${c.username}@${c.host}:${c.port}${viaName(c) ? `\nvia ${viaName(c)}` : ''}\nClick to open a new tab`}
                 onClick={() => onConnect(c.id)}
                 onKeyDown={(e) => e.key === 'Enter' && onConnect(c.id)}
               >

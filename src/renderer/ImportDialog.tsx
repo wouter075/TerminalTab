@@ -152,6 +152,7 @@ export function ImportDialog({ onClose, onImported }: Props) {
                           <span className="muted">No key file — add a key or password after importing</span>
                         )}
                         {c.exists && <span className="muted"> · already saved</span>}
+                        {c.jump && <span className="muted"> · via jump host {c.jump.slice(c.jump.indexOf(':') + 1)}</span>}
                         {c.note && <div className="warn">⚠ {c.note}</div>}
                       </div>
                     </span>

@@ -61,7 +61,17 @@ Host *
     expect(hosts.map((h) => h.name)).toEqual(['alpha', 'beta']);
     expect(hosts[0]).toMatchObject({ host: 'alpha.lan', username: 'bob', identityFile: p('.ssh', 'bob_key') });
     expect(hosts[1].username).toBe('fallback');
-    expect(hosts[1].note).toMatch(/jump host/);
+    // bastion is not a host in this config, so it can't be linked automatically.
+    expect(hosts[1].jump).toBeUndefined();
+    expect(hosts[1].note).toMatch(/jump host bastion/);
+  });
+
+  it('links ProxyJump to another host in the config', () => {
+    const cfg = 'Host bastion\n  HostName gw.example.com\nHost db\n  HostName 10.0.0.9\n  ProxyJump bastion\nHost odd\n  ProxyCommand nc %h %p\n';
+    const hosts = parseSshConfig(p('.ssh', 'config'), HOME, 'me', reader({ [p('.ssh', 'config')]: cfg }));
+    expect(hosts.find((h) => h.name === 'db')).toMatchObject({ jump: 'bastion', note: undefined });
+    expect(hosts.find((h) => h.name === 'bastion')!.jump).toBeUndefined();
+    expect(hosts.find((h) => h.name === 'odd')!.note).toMatch(/ProxyCommand/);
   });
 
   it('uses the local user name when none is set and ignores Match blocks', () => {

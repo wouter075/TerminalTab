@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { AppData } from '../shared/api';
+import { canJumpVia } from '../shared/jumps';
 import type { ConnectionInfo } from '../shared/types';
 import { Modal } from './Modal';
 import { ImportKeyForm } from './KeysDialog';
@@ -22,10 +23,16 @@ export function ConnectionDialog({ data, connection, onClose, onSaved }: Props) 
   const [keyId, setKeyId] = useState(connection?.keyId ?? '');
   const [group, setGroup] = useState(connection?.group ?? '');
   const [color, setColor] = useState(connection?.color ?? '');
+  const [jumpId, setJumpId] = useState(connection?.jumpId ?? '');
   const [password, setPassword] = useState<string | undefined>(undefined);
   const [importing, setImporting] = useState(false);
   const [keys, setKeys] = useState(data.keys);
   const [error, setError] = useState('');
+
+  const jumpOptions = data.connections
+    .filter((c) => canJumpVia(data.connections, connection?.id, c))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const jumpMissing = !!jumpId && !data.connections.some((c) => c.id === jumpId);
 
   const groups = [...new Set(data.connections.map((c) => c.group).filter(Boolean))] as string[];
 
@@ -42,6 +49,7 @@ export function ConnectionDialog({ data, connection, onClose, onSaved }: Props) 
         group,
         color,
         password,
+        jumpId: jumpId || undefined,
       });
       onSaved(connect ? id : undefined);
     } catch (err) {
@@ -157,6 +165,24 @@ export function ConnectionDialog({ data, connection, onClose, onSaved }: Props) 
             )}
           </div>
           {password === '' && <span className="muted">Saved password will be removed.</span>}
+        </label>
+
+        <label>
+          Jump host
+          <select value={jumpId} onChange={(e) => setJumpId(e.target.value)}>
+            <option value="">— none, connect directly —</option>
+            {jumpOptions.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.username}@{c.host})
+              </option>
+            ))}
+            {jumpMissing && <option value={jumpId}>(deleted server)</option>}
+          </select>
+          <span className="muted">
+            {jumpId
+              ? 'Logs in to the jump host first and reaches this server through it, like ssh -J. Host, port and key above are those of this server.'
+              : 'For servers you can only reach through a bastion / gateway server. Add the jump host as a server first.'}
+          </span>
         </label>
 
         <div className="row">

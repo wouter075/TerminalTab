@@ -71,8 +71,12 @@ Good to know:
   the sidebar, the **+** next to the tabs, the palette or Ctrl+Shift+T (default shell
   in Settings). Find, snippets, colour schemes and session logs work there too
 - Saved servers with groups, colors and search (Ctrl+T, Enter to connect)
+- **Jump hosts** (like `ssh -J`): pick another saved server under *Jump host* to reach
+  a server through a bastion / gateway. Jump hosts can have their own jump host; each
+  hop uses its own key or password and host-key check. SFTP and stats work through it
 - **Import** servers and their keys from `~/.ssh/config` (Host blocks, `Host *`
-  defaults, `Include`) and from saved PuTTY sessions on Windows
+  defaults, `Include`, `ProxyJump` to another host in the file) and from saved PuTTY
+  sessions on Windows
 - Import `.pem` / OpenSSH private keys (passphrase-protected keys supported); the key
   is copied into the vault, so the original file can be removed
 - Optional saved password per server

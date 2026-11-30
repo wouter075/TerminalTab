@@ -4,11 +4,12 @@ import path from 'node:path';
 import { BrowserWindow, dialog, ipcMain, net, powerMonitor, shell } from 'electron';
 import { utils } from 'ssh2';
 import type { AppData, ConnectionSave, PickedKeyFile, SnippetSave } from '../shared/api';
-import { DEFAULT_SETTINGS, type ConnectionInfo, type ImportCandidate, type KeyEntry, type KeyInfo, type Settings, type VaultData, type VaultState } from '../shared/types';
+import { DEFAULT_SETTINGS, type Connection, type ConnectionInfo, type ImportCandidate, type KeyEntry, type KeyInfo, type Settings, type VaultData, type VaultState } from '../shared/types';
 import { GitHubClient, normalizeRepo, type FetchFn } from './github';
 import { applyImports, scanImports, type ScanResult } from './importScan';
 import { SessionLogger } from './sessionLog';
 import { LocalShellManager } from './localShells';
+import { jumpChain } from '../shared/jumps';
 import { keyFingerprint, SessionManager } from './sessions';
 import { SftpManager } from './sftp';
 import { Updater } from './updates';
@@ -174,6 +175,8 @@ export function registerIpc(vaultFile: string, getWindow: () => BrowserWindow | 
     if (!username) throw new Error('Username is required');
     if (port < 1 || port > 65535) throw new Error('Port must be 1–65535');
     const id = input.id ?? randomUUID();
+    const jumpId = input.jumpId || undefined;
+    if (jumpId) jumpChain(vault.get().connections, { id, jumpId }); // throws on a loop or a missing server
     await vault.update((d) => {
       const existing = d.connections.find((c) => c.id === id);
       const password =
@@ -189,6 +192,7 @@ export function registerIpc(vaultFile: string, getWindow: () => BrowserWindow | 
         password,
         group: input.group?.trim() || undefined,
         color: input.color || undefined,
+        jumpId,
       };
       if (existing) Object.assign(existing, next);
       else d.connections.push(next);
@@ -199,6 +203,13 @@ export function registerIpc(vaultFile: string, getWindow: () => BrowserWindow | 
   handle('conn:delete', (id: string) =>
     vault.update((d) => {
       d.connections = d.connections.filter((c) => c.id !== id);
+      // Servers that went through it now connect directly.
+      for (const c of d.connections) {
+        if (c.jumpId === id) {
+          c.jumpId = undefined;
+          c.updatedAt = Date.now();
+        }
+      }
       tombstone(d, id);
     }),
   );
@@ -382,8 +393,9 @@ export function registerIpc(vaultFile: string, getWindow: () => BrowserWindow | 
     const d = vault.get();
     const conn = d.connections.find((c) => c.id === connectionId);
     if (!conn) throw new Error('Connection not found');
-    const key = conn.keyId ? d.keys.find((k) => k.id === conn.keyId) : undefined;
-    const sid = sessions.open(conn, key, cols, rows);
+    const keyOf = (c: Connection) => (c.keyId ? d.keys.find((k) => k.id === c.keyId) : undefined);
+    const jumps = jumpChain(d.connections, conn).map((c) => ({ conn: c, key: keyOf(c) }));
+    const sid = sessions.open(conn, keyOf(conn), cols, rows, jumps);
     logger.start(sid, d.settings.logDir, conn.name, `${conn.username}@${conn.host}:${conn.port}`);
     return sid;
   });

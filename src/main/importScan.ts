@@ -114,6 +114,7 @@ export async function scanImports(vault: VaultData): Promise<ScanResult> {
         (c) => c.host.toLowerCase() === h.host.toLowerCase() && c.port === h.port && c.username === h.username,
       ),
       note: h.note,
+      jump: h.jump ? `${h.source}:${h.jump}` : undefined,
     };
   });
   return { candidates, keyFiles };
@@ -131,8 +132,22 @@ export function applyImports(
   ids: string[],
   passphrases: Record<string, string>,
 ): { connections: number; keys: number } {
-  const chosen = scan.candidates.filter((c) => ids.includes(c.id));
   const now = Date.now();
+  const sameServer = (a: { host: string; port: number; username: string }, b: typeof a) =>
+    a.host.toLowerCase() === b.host.toLowerCase() && a.port === b.port && a.username === b.username;
+
+  // A jump host comes along with the servers that need it, unless it is already saved.
+  const wanted = new Set(ids);
+  for (const id of ids) {
+    let c = scan.candidates.find((x) => x.id === id);
+    for (let depth = 0; c?.jump && depth < 8; depth++) {
+      const j = scan.candidates.find((x) => x.id === c!.jump);
+      if (!j || wanted.has(j.id) || d.connections.some((x) => sameServer(x, j))) break;
+      wanted.add(j.id);
+      c = j;
+    }
+  }
+  const chosen = scan.candidates.filter((c) => wanted.has(c.id));
 
   // Map fingerprint -> existing key id, so identical keys are reused.
   const byFp = new Map<string, string>();
@@ -161,6 +176,7 @@ export function applyImports(
     return id;
   };
 
+  const existing = [...d.connections];
   const conns: Connection[] = chosen.map((c) => ({
     id: randomUUID(),
     updatedAt: now,
@@ -171,6 +187,14 @@ export function applyImports(
     keyId: c.keyPath && !c.keyProblem ? resolveKey(c.keyPath) : undefined,
     group: GROUP[c.source],
   }));
+
+  // Link ProxyJump: to the jump host imported now, or to the same server saved earlier.
+  chosen.forEach((c, i) => {
+    const j = c.jump && scan.candidates.find((x) => x.id === c.jump);
+    if (!j) return;
+    const k = chosen.indexOf(j);
+    conns[i].jumpId = k >= 0 ? conns[k].id : existing.find((x) => sameServer(x, j))?.id;
+  });
 
   d.keys.push(...newKeys);
   d.connections.push(...conns);

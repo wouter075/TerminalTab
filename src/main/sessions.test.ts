@@ -1,4 +1,4 @@
-import type { AddressInfo } from 'node:net';
+import { connect as tcpConnect, type AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Server, utils } from 'ssh2';
 import type { Connection, EndReason, KeyEntry, SessionInfo, SessionStatus } from '../shared/types';
@@ -26,6 +26,15 @@ beforeAll(async () => {
         ctx.reject(['publickey', 'password']);
       })
       .on('ready', () => {
+        // Act as a jump host: tunnel to the requested address (only this server in tests).
+        client.on('tcpip', (accept, reject, info) => {
+          if (info.destPort !== port) return reject();
+          const sock = tcpConnect(info.destPort, info.destIP, () => {
+            const ch = accept();
+            ch.pipe(sock).pipe(ch);
+          });
+          sock.on('error', () => reject());
+        });
         client.on('session', (accept) => {
           const session = accept();
           session.on('pty', (acc) => acc?.());
@@ -170,6 +179,30 @@ describe('SessionManager', () => {
     const sid = h.mgr.open(conn({}), undefined, 80, 24);
     await h.waitFor(() => h.events.some((e) => e.sid === sid && e.status === 'error'));
     expect(h.events.find((e) => e.status === 'error')!.message).toMatch(/No private key or password is set/);
+  });
+
+  it('connects through a chain of jump hosts', async () => {
+    const h = harness();
+    const jump = (id: string) => ({ conn: conn({ id, name: id, username: 'bob', password: 'hunter22' }) });
+    const sid = h.mgr.open(conn({}), key, 80, 24, [jump('outer'), jump('inner')]);
+    await h.waitFor(() => (h.output.get(sid) ?? '').includes('welcome'));
+    expect(h.events[0].message).toContain('via outer → inner');
+    expect(h.fingerprints).toHaveLength(3); // every hop checks its host key
+    h.mgr.write(sid, 'hi');
+    await h.waitFor(() => (h.output.get(sid) ?? '').includes('HI'));
+    h.mgr.close(sid);
+    await h.waitFor(() => h.events.some((e) => e.sid === sid && e.status === 'closed'));
+    expect(h.events.find((e) => e.sid === sid && e.reason)!.reason).toBe('user');
+  });
+
+  it('says which jump host failed', async () => {
+    const h = harness();
+    const bastion = conn({ id: 'j', name: 'bastion', username: 'bob', password: 'nope' });
+    const sid = h.mgr.open(conn({}), key, 80, 24, [{ conn: bastion }]);
+    await h.waitFor(() => h.events.some((e) => e.sid === sid && e.status === 'error'));
+    const err = h.events.find((e) => e.status === 'error')!;
+    expect(err.message).toMatch(/^Jump host "bastion": bob@127\.0\.0\.1 rejected the saved password/);
+    expect(err.reason).toBe('auth');
   });
 
   it('reports latency, server stats and traffic for the watched session', async () => {

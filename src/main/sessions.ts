@@ -27,8 +27,16 @@ interface ClientInternals {
   _protocol?: { ping(): void };
 }
 
+/** A jump host on the way to the target: its connection and the key to log in with. */
+export interface Hop {
+  conn: Connection;
+  key?: KeyEntry;
+}
+
 interface Session {
   client: Client;
+  /** Jump host connections, outermost first. */
+  jumps: Client[];
   stream?: ClientChannel;
   cols: number;
   rows: number;
@@ -166,10 +174,15 @@ export class SessionManager {
     }
   }
 
-  open(conn: Connection, key: KeyEntry | undefined, cols: number, rows: number): string {
+  /**
+   * Open a shell on `conn`. With `jumps` (outermost first), log in to each jump host in turn and
+   * reach the next server through a tunnel over it, like `ssh -J`.
+   */
+  open(conn: Connection, key: KeyEntry | undefined, cols: number, rows: number, jumps: Hop[] = []): string {
     const sessionId = randomUUID();
     const client = new Client();
-    const session: Session = { client, cols, rows, bytesIn: 0, bytesOut: 0, statsFailures: 0 };
+    const jumpClients = jumps.map(() => new Client());
+    const session: Session = { client, jumps: jumpClients, cols, rows, bytesIn: 0, bytesOut: 0, statsFailures: 0 };
     this.sessions.set(sessionId, session);
     const hostPort = `${conn.host}:${conn.port}`;
     let ended = false;
@@ -179,10 +192,12 @@ export class SessionManager {
       if (ended) return;
       ended = true;
       this.sessions.delete(sessionId);
+      for (const j of jumpClients) j.end();
       this.cb.onStatus(sessionId, status, message, session.closing ? 'user' : reason);
     };
 
-    this.cb.onStatus(sessionId, 'connecting', `Connecting to ${conn.username}@${hostPort}…`);
+    const via = jumps.length ? ` via ${jumps.map((j) => j.conn.name).join(' → ')}` : '';
+    this.cb.onStatus(sessionId, 'connecting', `Connecting to ${conn.username}@${hostPort}${via}…`);
 
     client
       .on('ready', () => {
@@ -220,6 +235,55 @@ export class SessionManager {
       })
       .on('close', () => end('closed', shellExited ? 'Session ended' : 'Connection lost', shellExited ? 'exit' : 'lost'));
 
+    const connectTarget = (sock?: ClientChannel) => {
+      try {
+        client.connect(this.config(conn, key, sock, () => (hostRejected = true)));
+      } catch (err) {
+        // e.g. unparseable private key / wrong passphrase
+        end('error', (err as Error).message, 'auth');
+      }
+    };
+
+    // Jump host i is reached through the tunnel of jump host i-1; the last one tunnels to the target.
+    const connectJump = (i: number, sock?: ClientChannel) => {
+      const hop = jumps[i];
+      const jc = jumpClients[i];
+      const next = i + 1 < jumps.length ? jumps[i + 1].conn : conn;
+      const label = `Jump host "${hop.conn.name}"`;
+      let rejected = false;
+      jc.on('ready', () => {
+        jc.forwardOut('127.0.0.1', 0, next.host, next.port, (err, stream) => {
+          if (err) return end('error', `${label} could not reach ${next.host}:${next.port} (${err.message})`, 'lost');
+          if (i + 1 < jumps.length) connectJump(i + 1, stream);
+          else connectTarget(stream);
+        });
+      })
+        .on('keyboard-interactive', (_name, _instr, _lang, prompts, finish) => finish(prompts.map(() => hop.conn.password ?? '')))
+        .on('error', (err: Error & { level?: string }) => {
+          if (err.level === 'client-authentication') end('error', `${label}: ${describeAuthFailure(hop.conn, hop.key)}`, 'auth');
+          else if (rejected) end('error', `${label}: host key not trusted`, 'hostkey');
+          else end('error', `${label}: ${err.message}`, 'lost');
+        })
+        // Once the target is connected, its own close event reports the end with the right reason.
+        .on('close', () => {
+          if (!session.stream) end('error', `${label} closed the connection`, 'lost');
+          client.end();
+        });
+      try {
+        jc.connect(this.config(hop.conn, hop.key, sock, () => (rejected = true)));
+      } catch (err) {
+        end('error', `${label}: ${(err as Error).message}`, 'auth');
+      }
+    };
+
+    if (jumps.length) connectJump(0);
+    else connectTarget();
+    return sessionId;
+  }
+
+  /** ssh2 options for logging in to `conn`, over `sock` when it is reached through a jump host. */
+  private config(conn: Connection, key: KeyEntry | undefined, sock: ClientChannel | undefined, onReject: () => void) {
+    const hostPort = `${conn.host}:${conn.port}`;
     const config: ConnectConfig = {
       host: conn.host,
       port: conn.port,
@@ -229,25 +293,19 @@ export class SessionManager {
       tryKeyboard: !!conn.password,
       hostVerifier: (hostKey: Buffer, verify: (ok: boolean) => void) => {
         const answer = (ok: boolean) => {
-          if (!ok) hostRejected = true;
+          if (!ok) onReject();
           verify(ok);
         };
         this.cb.verifyHostKey(hostPort, fingerprintOf(hostKey)).then(answer, () => answer(false));
       },
     } as ConnectConfig;
+    if (sock) config.sock = sock;
     if (key) {
       config.privateKey = key.pem;
       if (key.passphrase) config.passphrase = key.passphrase;
     }
     if (conn.password) config.password = conn.password;
-
-    try {
-      client.connect(config);
-    } catch (err) {
-      // e.g. unparseable private key / wrong passphrase
-      end('error', (err as Error).message, 'auth');
-    }
-    return sessionId;
+    return config;
   }
 
   write(sessionId: string, data: string): void {
@@ -270,6 +328,7 @@ export class SessionManager {
     if (!s) return;
     s.closing = true;
     s.client.end();
+    for (const j of s.jumps) j.end();
   }
 
   /** The ssh2 client of a connected session (used for SFTP). */
@@ -280,6 +339,6 @@ export class SessionManager {
 
   closeAll(): void {
     this.watch(null);
-    for (const s of this.sessions.values()) s.client.end();
+    for (const s of this.sessions.values()) for (const c of [s.client, ...s.jumps]) c.end();
   }
 }
